@@ -536,7 +536,7 @@ The actual smartphone IP address depends on the local network.
 1. Clone the repository and enter the directory:
 
 ```bash
-git clone <your-repo-url>
+git clone https://github.com/parthsharma17prs/SmartFlow-AI-Traffic-Control.git
 cd SmartFlow-AI-Traffic-Control
 ```
 
