@@ -195,6 +195,9 @@ if "last_video_step_time" not in st.session_state:
 if "instant_warmup" not in st.session_state:
     st.session_state.instant_warmup = True
 
+if "auto_refresh" not in st.session_state:
+    st.session_state.auto_refresh = True
+
 
 # ============================================================
 # SAFE CONVERSION FUNCTIONS
@@ -238,13 +241,16 @@ def safe_int(
 # LOAD YOLO
 # ============================================================
 
+@st.cache_resource
+def get_cached_yolo():
+    return YOLO(YOLO_MODEL)
+
+
 def load_yolo():
 
     if st.session_state.yolo_model is None:
 
-        st.session_state.yolo_model = YOLO(
-            YOLO_MODEL
-        )
+        st.session_state.yolo_model = get_cached_yolo()
 
     return st.session_state.yolo_model
 
@@ -1303,6 +1309,12 @@ with st.sidebar:
         help="Seeds the initial 29-step baseline so LSTM + PSO start on the very first video frame.",
     )
 
+    st.session_state.auto_refresh = st.checkbox(
+        "Live Auto-Refresh",
+        value=st.session_state.auto_refresh,
+        help="Continuously advance frames and signal timing.",
+    )
+
     st.divider()
 
     if st.button(
@@ -2228,12 +2240,13 @@ st.caption(
 # AUTO REFRESH
 # ============================================================
 
-refresh_interval = (
-    0.25
-    if st.session_state.video_source_mode == "MP4 Video (Upload / Sample)"
-    else max(0.1, DETECTION_INTERVAL)
-)
+if st.session_state.auto_refresh:
+    refresh_interval = (
+        0.25
+        if st.session_state.video_source_mode == "MP4 Video (Upload / Sample)"
+        else max(0.1, DETECTION_INTERVAL)
+    )
 
-time.sleep(refresh_interval)
+    time.sleep(refresh_interval)
 
-st.rerun()
+    st.rerun()

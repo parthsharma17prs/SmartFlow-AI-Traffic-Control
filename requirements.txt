@@ -1,13 +1,17 @@
 streamlit
-opencv-python
+opencv-python-headless
 ultralytics
 lap>=0.5.12
-tensorflow
+tensorflow==2.16.2; sys_platform == "darwin" and platform_machine == "x86_64"
+tensorflow>=2.16.2; sys_platform != "darwin" or platform_machine != "x86_64"
+torch==2.2.2; sys_platform == "darwin" and platform_machine == "x86_64"
+torchvision==0.17.2; sys_platform == "darwin" and platform_machine == "x86_64"
 keras>=3.15.1
-numpy<2
+numpy<2; sys_platform == "darwin" and platform_machine == "x86_64"
+numpy; sys_platform != "darwin" or platform_machine != "x86_64"
 pandas
 scikit-learn>=1.8.0
 joblib
 matplotlib
 requests
-protobuf<5
+protobuf<5; sys_platform == "darwin" and platform_machine == "x86_64"
