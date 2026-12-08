@@ -1,4 +1,3 @@
-```python
 # ============================================================
 # SMARTFLOW CONFIGURATION
 # ============================================================
@@ -120,4 +119,3 @@ EXCESSIVE_GREEN_PENALTY = 1.0
 # Estimated traffic-load service rate per second of green time.
 
 SERVICE_RATE = 0.5
-```

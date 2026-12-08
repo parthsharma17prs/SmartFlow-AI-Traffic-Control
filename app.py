@@ -16,10 +16,12 @@ import streamlit as st
 from ultralytics import YOLO
 
 from config import (
+    CAMERA_IP,
     CAMERA_URL,
     YOLO_MODEL,
     YOLO_CONFIDENCE,
     TRACKER_CONFIG,
+    BASE_FILE,
     LIVE_FILE,
     DETECTION_INTERVAL,
     TIME_STEPS,
@@ -42,7 +44,7 @@ st.set_page_config(
     page_title="SMARTFLOW",
     page_icon="🚦",
     layout="wide",
-    initial_sidebar_state="collapsed",
+    initial_sidebar_state="expanded",
 )
 
 
@@ -148,6 +150,51 @@ if "traffic_history" not in st.session_state:
 if "live_log" not in st.session_state:
     st.session_state.live_log = []
 
+if "demo_rows" not in st.session_state:
+    st.session_state.demo_rows = None
+
+if "demo_index" not in st.session_state:
+    st.session_state.demo_index = 0
+
+if "demo_unique_total" not in st.session_state:
+    st.session_state.demo_unique_total = 0
+
+if "video_source_mode" not in st.session_state:
+    st.session_state.video_source_mode = (
+        "MP4 Video (Upload / Sample)"
+        if CAMERA_IP == "YOUR_PHONE_IP"
+        else "Smartphone IP Camera"
+    )
+
+if "custom_camera_url" not in st.session_state:
+    st.session_state.custom_camera_url = CAMERA_URL
+
+if "local_video_path" not in st.session_state:
+    st.session_state.local_video_path = ""
+
+DEFAULT_DHAKA_VIDEO = os.path.join("videos", "dhaka_traffic_jam_720p.mp4")
+DEFAULT_SAMPLE_VIDEO = os.path.join("videos", "sample_traffic.mp4")
+
+if "active_video_path" not in st.session_state:
+    if os.path.exists(DEFAULT_DHAKA_VIDEO):
+        st.session_state.active_video_path = DEFAULT_DHAKA_VIDEO
+    elif os.path.exists(DEFAULT_SAMPLE_VIDEO):
+        st.session_state.active_video_path = DEFAULT_SAMPLE_VIDEO
+    else:
+        st.session_state.active_video_path = ""
+
+if "uploaded_video_key" not in st.session_state:
+    st.session_state.uploaded_video_key = None
+
+if "last_annotated_frame" not in st.session_state:
+    st.session_state.last_annotated_frame = None
+
+if "last_video_step_time" not in st.session_state:
+    st.session_state.last_video_step_time = 0.0
+
+if "instant_warmup" not in st.session_state:
+    st.session_state.instant_warmup = True
+
 
 # ============================================================
 # SAFE CONVERSION FUNCTIONS
@@ -206,13 +253,11 @@ def load_yolo():
 # OPEN CAMERA
 # ============================================================
 
-def open_camera():
+def open_camera(source):
 
     if st.session_state.camera is None:
 
-        cap = cv2.VideoCapture(
-            CAMERA_URL
-        )
+        cap = cv2.VideoCapture(source)
 
         if not cap.isOpened():
 
@@ -233,6 +278,90 @@ def open_camera():
         st.session_state.camera = cap
 
     return st.session_state.camera
+
+
+def load_demo_rows():
+
+    if st.session_state.demo_rows is None:
+
+        demo_file = LIVE_FILE if os.path.exists(LIVE_FILE) else BASE_FILE
+
+        df = pd.read_csv(demo_file)
+
+        for col in ("cars", "motorcycles", "buses", "trucks"):
+            df[col] = pd.to_numeric(df[col], errors="coerce").fillna(0).astype(int)
+
+        st.session_state.demo_rows = df.to_dict("records")
+
+    return st.session_state.demo_rows
+
+
+def seed_demo_warmup():
+
+    rows = load_demo_rows()
+
+    if not rows or len(st.session_state.live_values) >= TIME_STEPS:
+        return
+
+    warmup_count = min(TIME_STEPS, len(rows))
+
+    for idx in range(warmup_count):
+        row = rows[idx]
+        cars = int(row["cars"])
+        motorcycles = int(row["motorcycles"])
+        buses = int(row["buses"])
+        trucks = int(row["trucks"])
+        active_total = cars + motorcycles + buses + trucks
+        load = calculate_traffic_load(
+            cars=cars,
+            motorcycles=motorcycles,
+            buses=buses,
+            trucks=trucks,
+        )
+        new_vehicles = int(row.get("new_vehicles", 1))
+        unique_vehicles = int(row.get("unique_vehicles", active_total))
+        st.session_state.live_values.append(load)
+        st.session_state.traffic_history.append(
+            {
+                "timestamp": datetime.now(),
+                "traffic_load": load,
+                "active_vehicles": active_total,
+                "new_vehicles": new_vehicles,
+            }
+        )
+        st.session_state.live_log.append(
+            {
+                "cycle": int(row.get("cycle_number", 0)),
+                "timestamp": datetime.now().strftime("%H:%M:%S"),
+                "phase": str(row.get("phase", "WARMUP")),
+                "active": active_total,
+                "new": new_vehicles,
+                "unique": unique_vehicles,
+                "cars": cars,
+                "motorcycles": motorcycles,
+                "buses": buses,
+                "trucks": trucks,
+                "traffic_load": round(load, 2),
+            }
+        )
+
+    last = rows[warmup_count - 1]
+    st.session_state.current_active_counts = {
+        "car": int(last["cars"]),
+        "motorcycle": int(last["motorcycles"]),
+        "bus": int(last["buses"]),
+        "truck": int(last["trucks"]),
+    }
+    st.session_state.current_new_counts = {
+        "car": int(last.get("new_vehicles", 0)),
+        "motorcycle": 0,
+        "bus": 0,
+        "truck": 0,
+    }
+    st.session_state.demo_unique_total = int(
+        last.get("unique_vehicles", sum(st.session_state.current_active_counts.values()))
+    )
+    st.session_state.demo_index = warmup_count % len(rows)
 
 
 # ============================================================
@@ -280,6 +409,8 @@ def detect_and_track(frame):
             "bus": 0,
             "truck": 0,
         },
+
+        "annotated_frame": frame,
     }
 
     if not results:
@@ -298,7 +429,180 @@ def detect_and_track(frame):
             )
         )
 
+        annotated = tracker.draw_tracks(
+            frame.copy(),
+            result.boxes,
+            latest_result.get("new_ids", []),
+        )
+        latest_result["annotated_frame"] = annotated
+
+    if "annotated_frame" not in latest_result:
+        latest_result["annotated_frame"] = frame
+
     return latest_result
+
+
+def seed_lstm_window_if_enabled():
+
+    if not st.session_state.instant_warmup:
+        return
+
+    if len(st.session_state.live_values) >= TIME_STEPS - 1:
+        return
+
+    if not os.path.exists(BASE_FILE):
+        return
+
+    df = pd.read_csv(BASE_FILE)
+    for col in ("cars", "motorcycles", "buses", "trucks"):
+        df[col] = pd.to_numeric(df[col], errors="coerce").fillna(0)
+
+    needed = (TIME_STEPS - 1) - len(st.session_state.live_values)
+    for _, row in df.tail(needed).iterrows():
+        load = calculate_traffic_load(
+            cars=row["cars"],
+            motorcycles=row["motorcycles"],
+            buses=row["buses"],
+            trucks=row["trucks"],
+        )
+        st.session_state.live_values.append(load)
+
+
+def read_video_frame_with_loop(cap, source, step_frames=1):
+
+    for _ in range(max(0, step_frames - 1)):
+        if not cap.grab():
+            break
+
+    ok, frame = cap.read()
+
+    if (not ok or frame is None) and isinstance(source, str) and os.path.exists(source):
+        cap.set(cv2.CAP_PROP_POS_FRAMES, 0)
+        ok, frame = cap.read()
+
+    return ok, frame
+
+
+def switch_video_source(video_path):
+
+    if st.session_state.camera is not None:
+        try:
+            st.session_state.camera.release()
+        except Exception:
+            pass
+        st.session_state.camera = None
+
+    st.session_state.vehicle_tracker = VehicleTracker()
+    st.session_state.active_video_path = video_path
+    st.session_state.last_annotated_frame = None
+
+
+def handle_video_upload(uploaded_file):
+
+    if uploaded_file is None:
+        return
+
+    file_key = (uploaded_file.name, uploaded_file.size)
+    if file_key == st.session_state.uploaded_video_key:
+        return
+
+    upload_dir = "uploaded_videos"
+    os.makedirs(upload_dir, exist_ok=True)
+    safe_name = os.path.basename(uploaded_file.name).replace(" ", "_")
+    saved_path = os.path.join(upload_dir, safe_name)
+
+    with open(saved_path, "wb") as f:
+        f.write(uploaded_file.getbuffer())
+
+    switch_video_source(saved_path)
+    st.session_state.uploaded_video_key = file_key
+    st.session_state.video_source_mode = "MP4 Video (Upload / Sample)"
+
+
+def record_tracking_result(tracking_result, controller, log_observation=True):
+
+    new_counts = tracking_result["new_counts"]
+    active_counts = tracking_result["active_counts"]
+    total_counts = tracking_result["total_counts"]
+    current_ids = tracking_result["current_ids"]
+
+    st.session_state.current_counts = total_counts
+    st.session_state.current_new_counts = new_counts
+    st.session_state.current_active_counts = active_counts
+    st.session_state.current_ids = current_ids
+
+    annotated = tracking_result.get("annotated_frame")
+    if annotated is not None:
+        st.session_state.last_annotated_frame = cv2.cvtColor(
+            annotated,
+            cv2.COLOR_BGR2RGB,
+        )
+
+    if not log_observation:
+        return
+
+    active_total = (
+        active_counts["car"]
+        + active_counts["motorcycle"]
+        + active_counts["bus"]
+        + active_counts["truck"]
+    )
+    new_total = (
+        new_counts["car"]
+        + new_counts["motorcycle"]
+        + new_counts["bus"]
+        + new_counts["truck"]
+    )
+    traffic_load = calculate_traffic_load(
+        cars=active_counts["car"],
+        motorcycles=active_counts["motorcycle"],
+        buses=active_counts["bus"],
+        trucks=active_counts["truck"],
+    )
+
+    seed_lstm_window_if_enabled()
+    st.session_state.live_values.append(traffic_load)
+
+    unique_total = len(st.session_state.vehicle_tracker.counted_ids)
+    observation_phase = controller.phase if controller.running else "WARMUP"
+
+    append_live_csv(
+        active_counts=active_counts,
+        traffic_load=traffic_load,
+        phase=observation_phase,
+        cycle_number=st.session_state.cycle_number,
+        new_vehicles=new_total,
+        unique_vehicles=unique_total,
+    )
+
+    st.session_state.traffic_history.append(
+        {
+            "timestamp": datetime.now(),
+            "traffic_load": traffic_load,
+            "active_vehicles": active_total,
+            "new_vehicles": new_total,
+        }
+    )
+    if len(st.session_state.traffic_history) > 1000:
+        st.session_state.traffic_history = st.session_state.traffic_history[-1000:]
+
+    st.session_state.live_log.append(
+        {
+            "cycle": st.session_state.cycle_number,
+            "timestamp": datetime.now().strftime("%H:%M:%S"),
+            "phase": observation_phase,
+            "active": active_total,
+            "new": new_total,
+            "unique": unique_total,
+            "cars": active_counts["car"],
+            "motorcycles": active_counts["motorcycle"],
+            "buses": active_counts["bus"],
+            "trucks": active_counts["truck"],
+            "traffic_load": round(traffic_load, 2),
+        }
+    )
+    if len(st.session_state.live_log) > 300:
+        st.session_state.live_log = st.session_state.live_log[-300:]
 
 
 # ============================================================
@@ -512,7 +816,68 @@ def render_traffic_light(phase):
 # LIVE CAMERA DISPLAY
 # ============================================================
 
-def render_live_camera():
+def render_live_camera(source_mode, camera_url, frame_placeholder):
+
+    if source_mode in (
+        "MP4 Video (Upload / Sample)",
+        "Local Video / Webcam",
+    ):
+        if st.session_state.last_annotated_frame is not None:
+            frame_placeholder.image(
+                st.session_state.last_annotated_frame,
+                channels="RGB",
+                width="stretch",
+            )
+        else:
+            frame_placeholder.info(
+                "Loading video stream and YOLO11n + BoT-SORT detector..."
+            )
+        return
+
+    if source_mode == "Demo Traffic Replay (CSV)":
+        counts = st.session_state.current_active_counts
+        load = calculate_traffic_load(
+            cars=counts["car"],
+            motorcycles=counts["motorcycle"],
+            buses=counts["bus"],
+            trucks=counts["truck"],
+        )
+        html = f"""
+        <div style="
+            width:100%;
+            min-height:320px;
+            display:flex;
+            flex-direction:column;
+            justify-content:center;
+            align-items:center;
+            border-radius:14px;
+            background:linear-gradient(135deg,#111827,#1f2937);
+            border:1px solid rgba(255,255,255,0.12);
+            color:#f3f4f6;
+            padding:24px;
+            text-align:center;
+        ">
+            <div style="font-size:13px;letter-spacing:1.5px;color:#34d399;font-weight:700;margin-bottom:8px;">
+                DEMO TRAFFIC REPLAY MODE (CSV)
+            </div>
+            <div style="font-size:22px;font-weight:700;margin-bottom:12px;">
+                Simulated Live Intersection Feed
+            </div>
+            <div style="font-size:14px;color:#d1d5db;max-width:520px;line-height:1.5;margin-bottom:18px;">
+                Streaming recorded observations from <code>{LIVE_FILE}</code> into the live LSTM forecasting and PSO signal optimization pipeline.
+                Switch to <b>MP4 Video (Upload / Sample)</b> in the sidebar to run live YOLO11n + BoT-SORT detection on video.
+            </div>
+            <div style="display:flex;gap:18px;flex-wrap:wrap;justify-content:center;font-size:14px;">
+                <span>Cars: <b>{counts['car']}</b></span>
+                <span>Motorcycles: <b>{counts['motorcycle']}</b></span>
+                <span>Buses: <b>{counts['bus']}</b></span>
+                <span>Trucks: <b>{counts['truck']}</b></span>
+                <span>Load: <b>{load:.2f}</b></span>
+            </div>
+        </div>
+        """
+        frame_placeholder.html(html)
+        return
 
     html = f"""
     <div style="
@@ -524,7 +889,7 @@ def render_live_camera():
     ">
 
         <img
-            src="{CAMERA_URL}"
+            src="{camera_url}"
             style="
                 width:100%;
                 max-height:520px;
@@ -537,7 +902,7 @@ def render_live_camera():
     </div>
     """
 
-    st.html(html)
+    frame_placeholder.html(html)
 
 
 # ============================================================
@@ -809,6 +1174,14 @@ def reset_session():
 
     st.session_state.live_log = []
 
+    st.session_state.demo_index = 0
+
+    st.session_state.demo_unique_total = 0
+
+    st.session_state.last_annotated_frame = None
+
+    st.session_state.last_video_step_time = 0.0
+
 
 # ============================================================
 # INITIALIZE
@@ -850,6 +1223,84 @@ with st.sidebar:
 
     st.write(
         f"LSTM window: `{TIME_STEPS}`"
+    )
+
+    st.divider()
+
+    source_options = [
+        "MP4 Video (Upload / Sample)",
+        "Smartphone IP Camera",
+        "Local Video / Webcam",
+        "Demo Traffic Replay (CSV)",
+    ]
+    prev_mode = st.session_state.video_source_mode
+    st.session_state.video_source_mode = st.selectbox(
+        "Video Source",
+        source_options,
+        index=source_options.index(
+            st.session_state.video_source_mode
+        )
+        if st.session_state.video_source_mode in source_options
+        else 0,
+    )
+
+    if st.session_state.video_source_mode != prev_mode:
+        if st.session_state.camera is not None:
+            try:
+                st.session_state.camera.release()
+            except Exception:
+                pass
+            st.session_state.camera = None
+        st.session_state.last_annotated_frame = None
+
+    if st.session_state.video_source_mode == "MP4 Video (Upload / Sample)":
+        active_name = os.path.basename(
+            st.session_state.active_video_path or "None"
+        )
+        st.caption(f"Active video: `{active_name}`")
+        builtin_videos = []
+        if os.path.isdir("videos"):
+            builtin_videos = sorted(
+                os.path.join("videos", f)
+                for f in os.listdir("videos")
+                if f.lower().endswith((".mp4", ".mov", ".avi", ".mkv"))
+            )
+        if builtin_videos:
+            labels = [os.path.basename(v) for v in builtin_videos]
+            current_idx = (
+                builtin_videos.index(st.session_state.active_video_path)
+                if st.session_state.active_video_path in builtin_videos
+                else 0
+            )
+            chosen_label = st.selectbox(
+                "Built-in Traffic Videos",
+                labels,
+                index=current_idx,
+            )
+            chosen_path = builtin_videos[labels.index(chosen_label)]
+            if (
+                chosen_path != st.session_state.active_video_path
+                and st.button("Load Selected Built-in Video", width="stretch")
+            ):
+                switch_video_source(chosen_path)
+                st.session_state.uploaded_video_key = None
+                st.rerun()
+
+    elif st.session_state.video_source_mode == "Smartphone IP Camera":
+        st.session_state.custom_camera_url = st.text_input(
+            "Camera Stream URL",
+            value=st.session_state.custom_camera_url,
+        )
+    elif st.session_state.video_source_mode == "Local Video / Webcam":
+        st.session_state.local_video_path = st.text_input(
+            "Video Path or Webcam Index (e.g. 0)",
+            value=st.session_state.local_video_path,
+        )
+
+    st.session_state.instant_warmup = st.checkbox(
+        "Instant LSTM + PSO Warmup",
+        value=st.session_state.instant_warmup,
+        help="Seeds the initial 29-step baseline so LSTM + PSO start on the very first video frame.",
     )
 
     st.divider()
@@ -898,7 +1349,20 @@ with camera_col:
         unsafe_allow_html=True,
     )
 
-    render_live_camera()
+    camera_frame_placeholder = st.empty()
+
+    uploaded_video = st.file_uploader(
+        "Upload Traffic / Signal Video (MP4 / MOV / AVI / MKV)",
+        type=["mp4", "mov", "avi", "mkv"],
+        key="main_video_uploader",
+    )
+    handle_video_upload(uploaded_video)
+
+    render_live_camera(
+        st.session_state.video_source_mode,
+        st.session_state.custom_camera_url,
+        camera_frame_placeholder,
+    )
 
 
 # ============================================================
@@ -936,293 +1400,203 @@ with signal_col:
 
 
 # ============================================================
-# YOLO DETECTION
+# YOLO DETECTION / DEMO REPLAY
 # ============================================================
 
-cap = open_camera()
+source_mode = st.session_state.video_source_mode
 
-if cap is None:
+if source_mode == "Demo Traffic Replay (CSV)":
 
-    st.warning(
-        "YOLO camera connection could not "
-        "be opened. Check CAMERA_URL in config.py."
-    )
-
-else:
+    seed_demo_warmup()
 
     now = time.time()
 
-    should_detect = (
+    should_step = (
         now
         - st.session_state.last_detection_time
         >= DETECTION_INTERVAL
     )
 
-    if should_detect:
+    if should_step:
 
-        ok, frame = cap.read()
+        rows = load_demo_rows()
 
-        if (
-            not ok
-            or frame is None
-        ):
+        if rows:
 
-            try:
-                cap.release()
-            except Exception:
-                pass
+            row = rows[st.session_state.demo_index]
+            st.session_state.demo_index = (
+                st.session_state.demo_index + 1
+            ) % len(rows)
 
-            st.session_state.camera = None
+            active_counts = {
+                "car": int(row["cars"]),
+                "motorcycle": int(row["motorcycles"]),
+                "bus": int(row["buses"]),
+                "truck": int(row["trucks"]),
+            }
 
-        else:
+            new_total = int(row.get("new_vehicles", 1))
+            new_counts = {
+                "car": new_total,
+                "motorcycle": 0,
+                "bus": 0,
+                "truck": 0,
+            }
 
-            try:
+            st.session_state.current_active_counts = active_counts
+            st.session_state.current_new_counts = new_counts
 
-                tracking_result = (
-                    detect_and_track(frame)
+            active_total = (
+                active_counts["car"]
+                + active_counts["motorcycle"]
+                + active_counts["bus"]
+                + active_counts["truck"]
+            )
+
+            traffic_load = calculate_traffic_load(
+                cars=active_counts["car"],
+                motorcycles=active_counts["motorcycle"],
+                buses=active_counts["bus"],
+                trucks=active_counts["truck"],
+            )
+
+            st.session_state.live_values.append(traffic_load)
+
+            observation_phase = (
+                controller.phase
+                if controller.running
+                else "WARMUP"
+            )
+
+            unique_total = int(row.get("unique_vehicles", active_total))
+            st.session_state.demo_unique_total = unique_total
+
+            st.session_state.traffic_history.append(
+                {
+                    "timestamp": datetime.now(),
+                    "traffic_load": traffic_load,
+                    "active_vehicles": active_total,
+                    "new_vehicles": new_total,
+                }
+            )
+            if len(st.session_state.traffic_history) > 1000:
+                st.session_state.traffic_history = (
+                    st.session_state.traffic_history[-1000:]
                 )
 
-                new_counts = (
-                    tracking_result[
-                        "new_counts"
-                    ]
-                )
-
-                active_counts = (
-                    tracking_result[
-                        "active_counts"
-                    ]
-                )
-
-                total_counts = (
-                    tracking_result[
-                        "total_counts"
-                    ]
-                )
-
-                current_ids = (
-                    tracking_result[
-                        "current_ids"
-                    ]
-                )
-
-
-                # --------------------------------------------
-                # SAVE COUNTS
-                # --------------------------------------------
-
-                st.session_state.current_counts = (
-                    total_counts
-                )
-
-                st.session_state.current_new_counts = (
-                    new_counts
-                )
-
-                st.session_state.current_active_counts = (
-                    active_counts
-                )
-
-                st.session_state.current_ids = (
-                    current_ids
-                )
-
-
-                # --------------------------------------------
-                # ACTIVE TOTAL
-                # --------------------------------------------
-
-                active_total = (
-                    active_counts["car"]
-                    + active_counts["motorcycle"]
-                    + active_counts["bus"]
-                    + active_counts["truck"]
-                )
-
-
-                # --------------------------------------------
-                # NEW TOTAL
-                # --------------------------------------------
-
-                new_total = (
-                    new_counts["car"]
-                    + new_counts["motorcycle"]
-                    + new_counts["bus"]
-                    + new_counts["truck"]
-                )
-
-
-                # --------------------------------------------
-                # WEIGHTED TRAFFIC LOAD
-                # --------------------------------------------
-
-                traffic_load = (
-                    calculate_traffic_load(
-                        cars=active_counts["car"],
-                        motorcycles=active_counts[
-                            "motorcycle"
-                        ],
-                        buses=active_counts["bus"],
-                        trucks=active_counts[
-                            "truck"
-                        ],
-                    )
-                )
-
-
-                # --------------------------------------------
-                # ADD TO LSTM WINDOW
-                # --------------------------------------------
-
-                st.session_state.live_values.append(
-                    traffic_load
-                )
-
-
-                # --------------------------------------------
-                # UNIQUE VEHICLES
-                # --------------------------------------------
-
-                unique_total = len(
-                    st.session_state
-                    .vehicle_tracker
-                    .counted_ids
-                )
-
-
-                # --------------------------------------------
-                # CURRENT PHASE
-                # --------------------------------------------
-
-                if controller.running:
-
-                    observation_phase = (
-                        controller.phase
-                    )
-
-                else:
-
-                    observation_phase = "WARMUP"
-
-
-                # --------------------------------------------
-                # SAVE CSV
-                # --------------------------------------------
-
-                append_live_csv(
-                    active_counts=active_counts,
-                    traffic_load=traffic_load,
-                    phase=observation_phase,
-                    cycle_number=(
-                        st.session_state.cycle_number
-                    ),
-                    new_vehicles=new_total,
-                    unique_vehicles=unique_total,
-                )
-
-
-                # --------------------------------------------
-                # GRAPH HISTORY
-                # --------------------------------------------
-
-                st.session_state.traffic_history.append(
-                    {
-                        "timestamp":
-                            datetime.now(),
-
-                        "traffic_load":
-                            traffic_load,
-
-                        "active_vehicles":
-                            active_total,
-
-                        "new_vehicles":
-                            new_total,
-                    }
-                )
-
-                if (
-                    len(
-                        st.session_state.traffic_history
-                    )
-                    > 1000
-                ):
-
-                    st.session_state.traffic_history = (
-                        st.session_state
-                        .traffic_history[-1000:]
-                    )
-
-
-                # --------------------------------------------
-                # LIVE LOG
-                # --------------------------------------------
-
-                st.session_state.live_log.append(
-                    {
-                        "cycle":
-                            st.session_state.cycle_number,
-
-                        "timestamp":
-                            datetime.now().strftime(
-                                "%H:%M:%S"
-                            ),
-
-                        "phase":
-                            observation_phase,
-
-                        "active":
-                            active_total,
-
-                        "new":
-                            new_total,
-
-                        "unique":
-                            unique_total,
-
-                        "cars":
-                            active_counts["car"],
-
-                        "motorcycles":
-                            active_counts[
-                                "motorcycle"
-                            ],
-
-                        "buses":
-                            active_counts["bus"],
-
-                        "trucks":
-                            active_counts[
-                                "truck"
-                            ],
-
-                        "traffic_load":
-                            round(
-                                traffic_load,
-                                2,
-                            ),
-                    }
-                )
-
-                if (
-                    len(
-                        st.session_state.live_log
-                    )
-                    > 300
-                ):
-
-                    st.session_state.live_log = (
-                        st.session_state
-                        .live_log[-300:]
-                    )
-
-            except Exception as exc:
-
-                st.error(
-                    f"YOLO / BoT-SORT error: {exc}"
+            st.session_state.live_log.append(
+                {
+                    "cycle": st.session_state.cycle_number,
+                    "timestamp": datetime.now().strftime("%H:%M:%S"),
+                    "phase": observation_phase,
+                    "active": active_total,
+                    "new": new_total,
+                    "unique": unique_total,
+                    "cars": active_counts["car"],
+                    "motorcycles": active_counts["motorcycle"],
+                    "buses": active_counts["bus"],
+                    "trucks": active_counts["truck"],
+                    "traffic_load": round(traffic_load, 2),
+                }
+            )
+            if len(st.session_state.live_log) > 300:
+                st.session_state.live_log = (
+                    st.session_state.live_log[-300:]
                 )
 
         st.session_state.last_detection_time = now
+
+else:
+
+    if source_mode == "MP4 Video (Upload / Sample)":
+        cap_source = st.session_state.active_video_path
+    elif source_mode == "Local Video / Webcam":
+        raw_src = st.session_state.local_video_path.strip()
+        cap_source = int(raw_src) if raw_src.isdigit() else raw_src
+    else:
+        cap_source = st.session_state.custom_camera_url
+
+    cap = open_camera(cap_source) if cap_source != "" else None
+
+    if cap is None:
+
+        st.warning(
+            "Video/camera source could not be opened. Upload an MP4 video below LIVE CAMERA or check Video Source in the sidebar."
+        )
+
+    else:
+
+        now = time.time()
+        is_mp4_mode = source_mode == "MP4 Video (Upload / Sample)"
+        video_step_interval = 0.25 if is_mp4_mode else DETECTION_INTERVAL
+
+        should_step_frame = (
+            now
+            - st.session_state.last_video_step_time
+            >= video_step_interval
+        )
+
+        if should_step_frame:
+
+            fps = cap.get(cv2.CAP_PROP_FPS) or 25.0
+            if fps <= 1.0 or fps > 120.0:
+                fps = 25.0
+            step_frames = (
+                max(1, min(8, int(round(fps * video_step_interval))))
+                if is_mp4_mode
+                else 1
+            )
+
+            ok, frame = read_video_frame_with_loop(
+                cap,
+                cap_source,
+                step_frames=step_frames,
+            )
+
+            if not ok or frame is None:
+
+                try:
+                    cap.release()
+                except Exception:
+                    pass
+
+                st.session_state.camera = None
+
+            else:
+
+                try:
+
+                    tracking_result = detect_and_track(frame)
+
+                    should_log = (
+                        now
+                        - st.session_state.last_detection_time
+                        >= DETECTION_INTERVAL
+                    )
+
+                    record_tracking_result(
+                        tracking_result,
+                        controller,
+                        log_observation=should_log,
+                    )
+
+                    if st.session_state.last_annotated_frame is not None:
+                        camera_frame_placeholder.image(
+                            st.session_state.last_annotated_frame,
+                            channels="RGB",
+                            width="stretch",
+                        )
+
+                    if should_log:
+                        st.session_state.last_detection_time = now
+
+                except Exception as exc:
+
+                    st.error(
+                        f"YOLO / BoT-SORT error: {exc}"
+                    )
+
+            st.session_state.last_video_step_time = now
 
 
 # ============================================================
@@ -1314,10 +1688,14 @@ new_total = (
 # UNIQUE TOTAL
 # ============================================================
 
-unique_total = len(
-    st.session_state
-    .vehicle_tracker
-    .counted_ids
+unique_total = (
+    st.session_state.demo_unique_total
+    if source_mode == "Demo Traffic Replay (CSV)"
+    else len(
+        st.session_state
+        .vehicle_tracker
+        .counted_ids
+    )
 )
 
 
@@ -1850,11 +2228,12 @@ st.caption(
 # AUTO REFRESH
 # ============================================================
 
-time.sleep(
-    max(
-        0.1,
-        DETECTION_INTERVAL,
-    )
+refresh_interval = (
+    0.25
+    if st.session_state.video_source_mode == "MP4 Video (Upload / Sample)"
+    else max(0.1, DETECTION_INTERVAL)
 )
+
+time.sleep(refresh_interval)
 
 st.rerun()

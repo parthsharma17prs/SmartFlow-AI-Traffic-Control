@@ -1,9 +1,24 @@
-```python
-from predictor import predict_next_signal
+from predictor import predict_from_live
+
+
+import pandas as pd
+from config import BASE_FILE, TIME_STEPS
+from predictor import predict_from_live
+from traffic_features import calculate_traffic_load
 
 
 def main():
-    result = predict_next_signal()
+    df = pd.read_csv(BASE_FILE)
+    loads = [
+        calculate_traffic_load(
+            cars=row["cars"],
+            motorcycles=row["motorcycles"],
+            buses=row["buses"],
+            trucks=row["trucks"],
+        )
+        for _, row in df.tail(TIME_STEPS).iterrows()
+    ]
+    result = predict_from_live(loads)
 
     print("\n===== SMARTFLOW PREDICTION =====")
 
@@ -59,4 +74,3 @@ def main():
 
 if __name__ == "__main__":
     main()
-```

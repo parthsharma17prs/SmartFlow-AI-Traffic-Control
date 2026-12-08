@@ -6,7 +6,7 @@
 
 # Python cache
 
-**pycache**/
+__pycache__/
 *.py[cod]
 *$py.class
 
@@ -46,8 +46,8 @@ dist/
 .streamlit/secrets.toml
 
 # Runtime traffic data
-
 SmartFlow_Live_Traffic.csv
+uploaded_videos/
 
 # Temporary / generated files
 
@@ -72,4 +72,4 @@ recordings/
 
 # Ignore generated Python cache directories anywhere
 
-**/**pycache**/
+**/__pycache__/

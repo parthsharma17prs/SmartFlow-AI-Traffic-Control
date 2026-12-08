@@ -84,21 +84,19 @@ The system continuously:
 
 ---
 
-# Technologies Used
+# Tech Stack
 
-| Technology                  | Purpose                                  |
-| --------------------------- | ---------------------------------------- |
-| Python                      | Main programming language                |
-| OpenCV                      | Camera/video acquisition                 |
-| YOLO11n                     | Vehicle detection                        |
-| BoT-SORT                    | Vehicle tracking                         |
-| Pandas                      | Traffic data processing                  |
-| NumPy                       | Numerical computation                    |
-| TensorFlow / Keras          | LSTM forecasting                         |
-| Scikit-learn                | Data scaling                             |
-| Particle Swarm Optimization | Signal timing optimization               |
-| Streamlit                   | Real-time dashboard                      |
-| CSV                         | Historical and live traffic data storage |
+| Layer | Technology / Library | Purpose |
+| :--- | :--- | :--- |
+| **Language & Runtime** | Python 3.11 | Core application runtime |
+| **Computer Vision** | Ultralytics **YOLO11n** (`yolo11n.pt`) | Real-time vehicle detection (`car`, `motorcycle`, `bus`, `truck`) |
+| **Multi-Object Tracking** | **BoT-SORT** (`botsort.yaml`) + `lap` | Persistent track IDs & unique vehicle counting |
+| **Deep Learning / Forecasting** | **TensorFlow / Keras** (`traffic_lstm.keras`) | Multi-output LSTM predicting future vehicle count & traffic load |
+| **Optimization** | **Particle Swarm Optimization (PSO)** | Dynamic green signal duration search (`10s`–`60s`) |
+| **Video Processing** | **OpenCV** (`opencv-python`) | MP4 playback, webcam, and IP camera stream ingestion + bounding-box rendering |
+| **Data & Preprocessing** | **Pandas**, **NumPy**, **Scikit-learn**, **Joblib** | Time-series windowing, feature weighting, and `MinMaxScaler` scaling |
+| **Web Dashboard** | **Streamlit** | Real-time interactive UI, live annotated video, traffic light, charts & logs |
+| **Storage** | **CSV** (`SmartFlow_Traffic_TimeSeries.csv`, `SmartFlow_Live_Traffic.csv`) | Historical training data and live observation logs |
 
 ---
 
@@ -399,25 +397,27 @@ SmartFlow-AI-Traffic-Control/
 ├── requirements.txt
 ├── .gitignore
 │
-├── app.py
-├── config.py
-├── vehicle_tracker.py
-├── traffic_features.py
-├── traffic_classifier.py
-├── lstm_train.py
-├── predictor.py
-├── optimizer.py
-├── signal_controller.py
+├── app.py                              # Streamlit live dashboard (MP4 upload, webcam, IP cam, CSV replay)
+├── config.py                           # Camera, YOLO, LSTM, traffic weights & PSO configuration
+├── vehicle_tracker.py                  # YOLO11n + BoT-SORT tracker & bounding-box drawer
+├── traffic_features.py                 # Weighted traffic-load calculation
+├── traffic_classifier.py               # Quantile-based LOW / MEDIUM / HIGH classification
+├── lstm_train.py                       # Multi-output LSTM training script
+├── predictor.py                        # LSTM inference + classification + PSO pipeline
+├── optimizer.py                        # Particle Swarm Optimization for green-time control
+├── signal_controller.py                # GREEN -> YELLOW -> RED adaptive cycle state machine
 │
-├── test_predictor.py
-├── test_live_csv.py
+├── test_predictor.py                   # CLI verification for LSTM + PSO prediction
+├── test_live_csv.py                    # Helper script to test live CSV logging
 │
-├── SmartFlow_Traffic_TimeSeries.csv
+├── videos/
+│   ├── dhaka_traffic_jam_720p.mp4      # Real 720p Dhaka (Dhanmondi-27) traffic jam video
+│   └── sample_traffic.mp4              # Road-traffic sample video
 │
-├── traffic_lstm.keras
-├── traffic_scaler.pkl
-│
-└── yolo11n.pt
+├── SmartFlow_Traffic_TimeSeries.csv    # Historical training dataset
+├── traffic_lstm.keras                  # Pre-trained multi-output LSTM model
+├── traffic_scaler.pkl                  # Saved MinMaxScaler objects
+└── yolo11n.pt                          # YOLO11n pretrained weights
 ```
 
 ---
@@ -533,35 +533,41 @@ The actual smartphone IP address depends on the local network.
 
 # Installation
 
-Clone the repository:
+1. Clone the repository and enter the directory:
 
 ```bash
-git clone https://github.com/Ayandeep777/SmartFlow-AI-Traffic-Control.git
-```
-
-Move into the project directory:
-
-```bash
+git clone <your-repo-url>
 cd SmartFlow-AI-Traffic-Control
 ```
 
-Create a virtual environment:
+2. Create and activate a Python 3.11 virtual environment:
 
 ```bash
-python -m venv venv
-```
-
-Activate it on Windows:
-
-```bash
+python3.11 -m venv venv
+# macOS / Linux:
+source venv/bin/activate
+# Windows:
 venv\Scripts\activate
 ```
 
-Install dependencies:
+3. Install dependencies:
 
 ```bash
 pip install -r requirements.txt
 ```
+
+---
+
+# Video Input Modes
+
+SMARTFLOW supports four live input modes from the Streamlit sidebar and main **LIVE CAMERA** panel:
+
+1. **MP4 Video (Upload / Sample)** *(Default when no phone IP is set)* — Upload any `.mp4`, `.mov`, `.avi`, or `.mkv` traffic video directly in the dashboard, or switch between the built-in videos in `videos/`:
+   * `videos/dhaka_traffic_jam_720p.mp4` (Dhaka, Bangladesh — Dhanmondi-27 720p)
+   * `videos/sample_traffic.mp4`
+2. **Smartphone IP Camera** — Stream HTTP/MJPEG video from a phone app (`CAMERA_IP` in `config.py` or entered in the sidebar). See [CAMERA_SETUP.md](CAMERA_SETUP.md).
+3. **Local Video / Webcam** — Pass a local file path or webcam index (e.g. `0`).
+4. **Demo Traffic Replay (CSV)** — Replay recorded observations from `SmartFlow_Live_Traffic.csv`.
 
 ---
 
